@@ -1,0 +1,488 @@
+name: CI Maven Test & Scan (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: Working directory containing Maven test project
+        type: string
+        required: true
+
+      java_version:
+        description: Java version to use
+        type: string
+        required: false
+        default: "17"
+
+      maven_version:
+        description: 'Maven version to install'
+        type: string
+        required: false
+        default: "3.9.11"
+
+      maven_args:
+        description: Additional Maven arguments
+        type: string
+        required: false
+        default: ""
+
+      sonarqube_args:
+        description: Additional SonarQube arguments
+        type: string
+        required: false
+        default: ""
+
+      rule_name:
+        description: Rule name for artifact path (e.g., CVP, example-rule)
+        type: string
+        required: true
+
+      version:
+        description: Artifact version
+        type: string
+        required: true
+
+      publish_artifact:
+        description: Enable artifact publishing to Artifactory
+        type: boolean
+        required: false
+        default: true
+
+      run_tests:
+        description: Run tests & scans (set to false when only publishing artifacts)
+        type: boolean
+        required: false
+        default: true
+
+      artifactory_url:
+        description: Artifactory server URL
+        type: string
+        required: false
+
+      ################################################################################
+      # Dependency Review Configuration
+      ################################################################################
+      dependency_review_fail_on_severity:
+        description: Fail on dependency vulnerabilities of this severity or higher
+        type: string
+        required: false
+        default: "high"
+
+      dependency_review_allow_licenses:
+        description: Comma-separated list of allowed licenses
+        type: string
+        required: false
+        default: ""
+
+      dependency_review_deny_licenses:
+        description: Comma-separated list of denied licenses
+        type: string
+        required: false
+        default: ""
+
+    secrets:
+      SONAR_HOST_URL:
+        required: true
+      SONAR_TOKEN:
+        required: true
+      BLACKDUCK_TOKEN:
+        required: true
+      ARTIFACTORY_USERNAME:
+        required: false
+      ARTIFACTORY_PASSWORD:
+        required: false
+      ARTIFACTORY_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: write
+  checks: write
+  actions: read
+  id-token: write
+
+jobs:
+  test-and-scan:
+    name: Maven Test & Security Scan
+    runs-on: [self-hosted, linux, x64, philips-code-hub, ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+
+      ################################################################################
+      # Dependency Review (PR Only)
+      ################################################################################
+      - name: Dependency Review
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@3c4e3dcb1aa7874d2c16be7d79418e9b7efd6261  # v4.8.2
+        with:
+          fail-on-severity: ${{ inputs.dependency_review_fail_on_severity }}
+          allow-licenses: ${{ inputs.dependency_review_allow_licenses }}
+          deny-licenses: ${{ inputs.dependency_review_deny_licenses }}
+          comment-summary-in-pr: always
+
+      ################################################################################
+      # Install Java
+      ################################################################################
+      - name: Setup Java
+        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 #5.2.0
+        with:
+          distribution: 'temurin'
+          java-version: ${{ inputs.java_version || '17' }}
+
+      ################################################################################
+      # Install Maven
+      ################################################################################
+      - name: Install Maven
+        uses: philips-internal/setup-maven@858dac40666f27d1827fbd386f85c5a8997d10ef # ratchet:philips-internal/setup-maven@2.0.0
+        with:
+          maven_version: ${{ inputs.maven_version || '3.9.11' }}
+          artifactory_token: ${{ secrets.ARTIFACTORY_TOKEN }}
+
+      ################################################################################
+      # Logging
+      ################################################################################
+      - name: Log Workflow Context
+        uses: ./.github/actions/log-workflow-context # ratchet:exclude
+
+      - name: Log Workflow Input
+        run: |
+          echo ""
+          echo "Workflow Input"
+          echo "================================================================================"
+          echo "Workflow Configuration:"
+          echo "  Working Directory: ${{ inputs.working_directory }}"
+          echo "  Artifact Version: ${{ inputs.version }}"
+          echo "  Java Version: ${{ inputs.java_version || '17' }}"
+          echo "  Maven Args: ${{ inputs.maven_args }}"
+          echo "  Run Tests & Scans: ${{ inputs.run_tests }}"
+          echo ""
+          echo "SonarQube Configuration:"
+          echo "  Enabled: Always"
+          echo "  Arguments: ${{ inputs.sonarqube_args }}"
+          echo ""
+          echo "CodeQL Configuration:"
+          echo "  Enabled: Always (Java)"
+          echo ""
+          echo "Black Duck Configuration:"
+          echo "  Enabled: Always"
+          echo ""
+
+      ################################################################################
+      # Initialize CodeQL (must be done before build)
+      ################################################################################
+      - name: Initialize CodeQL
+        if: ${{ inputs.run_tests }}
+        uses: github/codeql-action/init@45cbd0c69e560cd9e7cd7f8c32362050c9b7ded2 # v4.32.2
+        with:
+          languages: java
+          source-root: ${{ inputs.working_directory }}/tests
+
+      ################################################################################
+      # Configure Maven Settings for Artifactory
+      ################################################################################
+      - name: Configure Maven Settings for Artifactory
+        if: ${{ inputs.run_tests }}
+        run: |
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0
+                                        http://maven.apache.org/xsd/settings-1.0.0.xsd">
+            <servers>
+              <server>
+                <id>aci-dev-maven-local</id>
+                <username>${{ secrets.ARTIFACTORY_USERNAME }}</username>
+                <password>${{ secrets.ARTIFACTORY_PASSWORD }}</password>
+              </server>
+            </servers>
+          </settings>
+          EOF
+          echo "Maven settings.xml configured for Artifactory authentication"
+
+      - name: Update Artifactory Repository into POM
+        if: ${{ inputs.run_tests }}
+        working-directory: ${{ inputs.working_directory }}/tests
+        run: |
+          echo "Updating Artifactory repository configuration into pom.xml..."
+
+          # Check if repositories section already exists
+          if grep -q "<repositories>" pom.xml; then
+            echo "Repository configuration already exists in pom.xml"
+          else
+            # Create temporary file with repository configuration
+            cat > repo_config.xml <<'ENDREPO'
+          <repositories>
+            <repository>
+              <id>aci-dev-maven-local</id>
+              <name>ACI Development Maven Repository</name>
+              <url>https://artifactory-ehv.ta.philips.com/artifactory/aci-dev-maven-local</url>
+              <releases>
+                <enabled>true</enabled>
+              </releases>
+              <snapshots>
+                <enabled>true</enabled>
+              </snapshots>
+            </repository>
+          </repositories>
+          ENDREPO
+
+            # Insert before </project> closing tag
+            sed -i '/<\/project>/e cat repo_config.xml' pom.xml
+            rm repo_config.xml
+
+            echo "Artifactory repository configuration injected into pom.xml"
+          fi
+
+      ################################################################################
+      # Run Maven Tests
+      ################################################################################
+      - name: Run Maven Tests
+        if: ${{ inputs.run_tests }}
+        id: maven-test
+        working-directory: ${{ inputs.working_directory }}/tests
+        run: |
+          echo "Running Maven tests..."
+          echo "Maven will download rule-engine-application from Artifactory using injected repository configuration"
+
+          # Run Maven test - dependencies will be resolved from Artifactory
+          mvn clean test ${{ inputs.maven_args }} -ntp
+
+          if [ $? -eq 0 ]; then
+            echo "Maven test execution completed successfully"
+          else
+            echo "Error: Maven test has failed. Please review the logs"
+            exit 1
+          fi
+
+      ################################################################################
+      # Run SonarQube Scan
+      ################################################################################
+      - name: SonarQube Scan
+        id: sonarqube-scan
+        uses: ./.github/actions/run-sonarqube-scan # ratchet:exclude
+        with:
+          sonarqube_host_url: ${{ secrets.SONAR_HOST_URL }}
+          sonarqube_token: ${{ secrets.SONAR_TOKEN }}
+          project_base_dir: ${{ inputs.working_directory }}/tests
+          sonarqube_args: >
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
+            -Dsonar.language=java
+            -Dsonar.sourceEncoding=UTF-8
+            ${{ inputs.run_tests && '-Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml' || '' }}
+            ${{ inputs.sonarqube_args }}
+
+      ################################################################################
+      # Finalize CodeQL Analysis
+      ################################################################################
+      - name: Perform CodeQL Analysis
+        if: ${{ inputs.run_tests }}
+        uses: github/codeql-action/analyze@45cbd0c69e560cd9e7cd7f8c32362050c9b7ded2 # v4.32.2
+
+      ################################################################################
+      # Run BlackDuck Scan
+      ################################################################################
+      - name: BlackDuck Scan
+        id: blackduck-scan
+        uses: ./.github/actions/run-blackduck-scan # ratchet:exclude
+        with:
+          blackduck_token: ${{ secrets.BLACKDUCK_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          project_name: ${{ github.event.repository.name }}
+          sarif_create_enable: true
+          sarif_file_path: ./blackduck-report.sarif.json
+          sarif_group_sca_issues_enable: true
+          sarif_upload_enable: true
+          project_directory: ${{ inputs.working_directory }}/tests
+          pr_comment_enable: ${{ github.event_name == 'pull_request' }}
+          detect_accuracy_required: NONE
+          detect_search_continue_enable: true
+
+      ################################################################################
+      # Upload Test Reports
+      ################################################################################
+      - name: Upload Test Reports
+        if: ${{ inputs.run_tests }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: test-reports
+          path: |
+            ${{ inputs.working_directory }}/tests/target/surefire-reports/
+            ${{ inputs.working_directory }}/tests/target/site/jacoco/
+          retention-days: 7
+          if-no-files-found: warn
+
+      ################################################################################
+      # Publish Test Results
+      ################################################################################
+      - name: Publish Test Summary
+        if: ${{ inputs.run_tests }}
+        working-directory: ${{ inputs.working_directory }}/tests
+        run: |
+          echo "## Maven Test Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          if [ -d "target/surefire-reports" ]; then
+            echo "**Test Reports Location:** \`tests/target/surefire-reports/\`" >> $GITHUB_STEP_SUMMARY
+            echo "**Coverage Report:** \`tests/target/site/jacoco/index.html\`" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+
+            # Count test results
+            TEST_COUNT=$(find target/surefire-reports -name "TEST-*.xml" \
+              -exec grep -o 'tests="[0-9]*"' {} \; | grep -o '[0-9]*' | awk '{s+=$1} END {print s}')
+            FAILURE_COUNT=$(find target/surefire-reports -name "TEST-*.xml" \
+              -exec grep -o 'failures="[0-9]*"' {} \; | grep -o '[0-9]*' | awk '{s+=$1} END {print s}')
+            ERROR_COUNT=$(find target/surefire-reports -name "TEST-*.xml" \
+              -exec grep -o 'errors="[0-9]*"' {} \; | grep -o '[0-9]*' | awk '{s+=$1} END {print s}')
+
+            echo "**Tests Run:** ${TEST_COUNT:-0}" >> $GITHUB_STEP_SUMMARY
+            echo "**Failures:** ${FAILURE_COUNT:-0}" >> $GITHUB_STEP_SUMMARY
+            echo "**Errors:** ${ERROR_COUNT:-0}" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "⚠️ No test reports found" >> $GITHUB_STEP_SUMMARY
+          fi
+
+      - name: Tests & Scans Skipped Notice
+        if: ${{ !inputs.run_tests }}
+        run: |
+          echo "Tests & codeql scan were skipped per workflow input."
+
+  ################################################################################
+  # Job: Publish DRL Artifacts
+  ################################################################################
+  publish-artifact:
+    name: Publish DRL Files to Artifactory
+    needs: [test-and-scan]
+    runs-on: [self-hosted, linux, x64, philips-code-hub, ubuntu-latest]
+    if: ${{ inputs.publish_artifact == true }}
+    environment: artifactory
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARTIFACTORY_URL: ${{ inputs.artifactory_url }}
+      ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+      ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+      ARTIFACTORY_REPO: aci-rta-artefact-hub-generic-local
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Extract Customer Name
+        id: extract-customer
+        run: |
+          REPO_NAME="${{ github.event.repository.name }}"
+          # Extract customer name from pattern: aci-<customer>-codev-sample
+          CUSTOMER_NAME="${REPO_NAME#aci-}"  # Remove aci- prefix
+          CUSTOMER_NAME="${CUSTOMER_NAME%-codev-sample}"  # Remove -codev-sample suffix
+          echo "customer_name=${CUSTOMER_NAME}" >> $GITHUB_OUTPUT
+          echo "Extracted customer name: ${CUSTOMER_NAME}"
+
+      - name: Package DRL artifacts
+        id: package-artifacts
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          echo "Packaging DRL/JSON/SHA256 files into a zip archive..."
+          
+          # Check for DRL files
+          DRL_FILES=$(find . -maxdepth 1 -type f -name "*.drl")
+          if [ -z "$DRL_FILES" ]; then
+            echo "❌ No DRL files found to package"
+            exit 1
+          fi
+          
+          # Generate SHA256 files for each .drl file with LF normalization
+          echo "Generating .sha256 files for all .drl files..."
+          for drl_file in *.drl; do
+            echo "Processing: $drl_file"
+            
+            # Normalize to LF and calculate SHA256
+            # tr -d '\r' removes carriage returns, ensuring LF-only line endings
+            hash=$(tr -d '\r' < "$drl_file" | sha256sum | awk '{print $1}')
+            
+            # Write hash to .sha256 file
+            echo -n "$hash" > "${drl_file}.sha256"
+            
+            echo "  ✅ SHA256: $hash"
+            echo "  ✅ Written to: ${drl_file}.sha256"
+          done
+          
+          echo "✅ All SHA256 files generated successfully"
+          
+          # Package all files
+          ZIP_NAME="${{ inputs.rule_name }}-drl-${{ inputs.version }}.zip"
+          rm -f "$ZIP_NAME"
+          zip "$ZIP_NAME" *.drl *.drl.sha256 *.json 2>/dev/null || zip "$ZIP_NAME" *.drl *.drl.sha256
+          
+          if [ $? -ne 0 ]; then
+            echo "❌ Zip creation failed"
+            exit 1
+          fi
+          
+          echo "✅ Successfully packaged: $ZIP_NAME"
+          echo "zip_file=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload DRL package to Artifactory
+        id: upload-artifacts
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          ZIP_NAME=${{ steps.package-artifacts.outputs.zip_file }}
+          CUSTOMER_NAME="${{ steps.extract-customer.outputs.customer_name }}"
+          ARTIFACTORY_PATH="${CUSTOMER_NAME}/rules/${{ inputs.rule_name }}/${{ inputs.version }}"
+          UPLOAD_URL="${ARTIFACTORY_URL}/artifactory/${ARTIFACTORY_REPO}/${ARTIFACTORY_PATH}/${ZIP_NAME}"
+          echo "Uploading: $ZIP_NAME"
+          echo "To: $UPLOAD_URL"
+          curl -u "${ARTIFACTORY_USERNAME}:${ARTIFACTORY_PASSWORD}" \
+            -X PUT \
+            -T "$ZIP_NAME" \
+            -H "X-Checksum-Sha256:$(sha256sum "$ZIP_NAME" | awk '{print $1}')" \
+            "$UPLOAD_URL"
+          if [ $? -ne 0 ]; then
+            echo "Failed to upload: $ZIP_NAME"
+            exit 1
+          fi
+          echo "artifact_count=1" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Artifacts in Artifactory
+        id: verify-artifacts
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          echo "Verifying artifacts in Artifactory..."
+          ZIP_NAME=${{ steps.package-artifacts.outputs.zip_file }}
+          CUSTOMER_NAME="${{ steps.extract-customer.outputs.customer_name }}"
+          ARTIFACTORY_PATH="${CUSTOMER_NAME}/rules/${{ inputs.rule_name }}/${{ inputs.version }}"
+          VERIFY_URL="${ARTIFACTORY_URL}/artifactory/${ARTIFACTORY_REPO}/${ARTIFACTORY_PATH}/${ZIP_NAME}"
+          echo "Verifying: $ZIP_NAME"
+          echo "URL: $VERIFY_URL"
+          HTTP_STATUS=$(curl -u "${ARTIFACTORY_USERNAME}:${ARTIFACTORY_PASSWORD}" \
+            -o /dev/null \
+            -w "%{http_code}" \
+            -s \
+            "$VERIFY_URL")
+          if [ "$HTTP_STATUS" -eq 200 ]; then
+            echo "Verified: $ZIP_NAME (HTTP $HTTP_STATUS)"
+          else
+            echo "Verification failed: $ZIP_NAME (HTTP $HTTP_STATUS)"
+            exit 1
+          fi
+
+      - name: Publish Summary
+        if: always()
+        run: |
+          echo "## Artifactory Publish Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Repository:** \`${ARTIFACTORY_REPO}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Path:** \`${ARTIFACTORY_PATH}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Rule:** \`${{ inputs.rule_name }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Files Uploaded:** ${{ steps.upload-artifacts.outputs.artifact_count || 0 }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Artifactory URL:** ${ARTIFACTORY_URL}/artifactory/${ARTIFACTORY_REPO}/${ARTIFACTORY_PATH}/" >> $GITHUB_STEP_SUMMARY

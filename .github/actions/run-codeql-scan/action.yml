@@ -1,0 +1,159 @@
+name: 'CodeQL Security Analysis'
+description: 'Run GitHub CodeQL static analysis'
+
+inputs:
+  languages:
+    description: 'Languages to analyze (comma-separated: python,javascript,java,etc.)'
+    required: true
+  queries:
+    description: 'CodeQL query suite'
+    required: false
+    default: 'security-extended,security-and-quality'
+  source_root:
+    description: 'Path to the root of the source tree to scan'
+    required: false
+    default: .
+  paths:
+    description: 'Comma-separated list of paths to include in the analysis'
+    required: false
+    default: ''
+  paths_ignore:
+    description: 'Comma-separated list of paths to exclude from the analysis'
+    required: false
+    default: ''
+  build_mode:
+    description: 'Build mode for CodeQL (none, manual, autobuild)'
+    required: false
+    default: 'none'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Log Action Input
+      shell: bash
+      run: |
+        echo ""
+        echo "🎯 Action Input"
+        echo "================================================================================"
+        echo "  Languages: ${{ inputs.languages }}"
+        echo "  Queries: ${{ inputs.queries }}"
+        echo "  Source Root: ${{ inputs.source_root }}"
+        echo "  Paths: ${{ inputs.paths }}"
+        echo "  Paths Ignore: ${{ inputs.paths_ignore }}"
+        echo "  Build Mode: ${{ inputs.build_mode }}"
+        echo ""
+
+    - name: Create CodeQL config file
+      shell: bash
+      run: |
+        cat > codeql-config.yml << EOF
+        name: "Custom CodeQL Config"
+
+        paths:
+        EOF
+
+        # Add paths if specified
+        if [ -n "${{ inputs.paths }}" ]; then
+          IFS=',' read -ra PATHS <<< "${{ inputs.paths }}"
+          for path in "${PATHS[@]}"; do
+            path=$(echo "$path" | xargs)  # trim whitespace
+            echo "  - ${path}" >> codeql-config.yml
+          done
+        fi
+
+        # Always add paths-ignore section with defaults
+        echo "" >> codeql-config.yml
+        echo "paths-ignore:" >> codeql-config.yml
+
+        # Default ignore patterns for all languages
+        cat >> codeql-config.yml << 'EOD'
+          # Version control
+          - .git
+          - .svn
+          - .hg
+
+          # Dependencies and package managers
+          - node_modules
+          - vendor
+          - .vendor
+          - third_party
+          - external
+
+          # Python environments and cache
+          - .venv
+          - venv
+          - env
+          - .env
+          - __pycache__
+          - .pytest_cache
+          - .tox
+          - .coverage
+
+          # Build outputs and artifacts
+          - build
+          - dist
+          - target
+          - bin
+          - obj
+          - out
+          - .build
+
+          # IDE and editor files
+          - .vscode
+          - .idea
+          - .vs
+          - .settings
+          - .project
+          - .classpath
+
+          # OS generated files
+          - .DS_Store
+          - Thumbs.db
+          - desktop.ini
+
+          # Temporary and cache files
+          - tmp
+          - temp
+          - .tmp
+          - .cache
+          - .gradle
+          - .m2
+
+          # Documentation and static files
+          - docs
+          - documentation
+          - static
+          - assets
+          - public
+          - "**/*.md"
+
+          # Test coverage and reports
+          - coverage
+          - .nyc_output
+          - reports
+          - .reports
+        EOD
+
+        # Add user-specified ignore patterns
+        if [ -n "${{ inputs.paths_ignore }}" ]; then
+          IFS=',' read -ra IGNORE_PATHS <<< "${{ inputs.paths_ignore }}"
+          for path in "${IGNORE_PATHS[@]}"; do
+            path=$(echo "$path" | xargs)  # trim whitespace
+            echo "  - ${path}" >> codeql-config.yml
+          done
+        fi
+
+        echo "Generated CodeQL config:"
+        cat codeql-config.yml
+
+    - name: Initialize CodeQL
+      uses: github/codeql-action/init@3c3833e0f8c1c83d449a7478aa59c036a9165498 # ratchet:github/codeql-action/init@v3
+      with:
+        languages: ${{ inputs.languages }}
+        queries: ${{ inputs.queries }}
+        source-root: ${{ inputs.source_root }}
+        config-file: './codeql-config.yml'
+        build-mode: ${{ inputs.build_mode }}
+
+    - name: Perform CodeQL Analysis
+      uses: github/codeql-action/analyze@3c3833e0f8c1c83d449a7478aa59c036a9165498 # ratchet:github/codeql-action/analyze@v3

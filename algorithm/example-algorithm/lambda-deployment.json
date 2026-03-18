@@ -1,0 +1,20 @@
+{
+  "FunctionName": "example-algorithm",
+  "Role": "<LAMBDA_EXECUTION_ROLE_ARN>",
+  "Code": {
+    "ImageUri": "<DOCKER_IMAGE_URI>"
+  },
+  "PackageType": "Image",
+  "Description": "Example algorithm Lambda function",
+  "Timeout": 60,
+  "MemorySize": 512,
+  "Environment": {
+    "Variables": {
+      "ENVIRONMENT": "production",
+      "LOG_LEVEL": "INFO"
+    }
+  },
+  "TracingConfig": {
+    "Mode": "Active"
+  }
+}

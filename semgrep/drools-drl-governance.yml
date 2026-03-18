@@ -1,0 +1,51 @@
+rules:
+  # 1) Working memory mutation - hard fail
+  - id: drools.wm.mutation
+    message: "Forbidden DRL pattern: working memory mutation (insert/insertLogical/update/modify/delete/retract). Rules must be read-only on inputs."
+    severity: ERROR
+    languages: [generic]
+    paths:
+      include:
+        - "*.drl"
+    pattern-regex: '\b(insertLogical|insert|update|modify|delete|retract)\s*\('
+
+  # 2) Insert allowlist - hard fail
+  # Flags insert(...) unless it starts with "new ClinicalFact" or "new ClinicalFeature"
+  - id: drools.insert.allowlist
+    message: "Forbidden DRL pattern: insert(...) is only allowed for new ClinicalFact(...) or new ClinicalFeature(...)."
+    severity: ERROR
+    languages: [generic]
+    paths:
+      include:
+        - "*.drl"
+    pattern-regex: '\binsert\s*\(\s*(?!new\s+(ClinicalFact|ClinicalFeature)\b)'
+
+  # 3) KieSession/KieRuntime access - hard fail
+  - id: drools.engine.access
+    message: "Forbidden DRL pattern: KieSession/KieRuntime access from rules (global exposure or runtime retrieval)."
+    severity: ERROR
+    languages: [generic]
+    paths:
+      include:
+        - "*.drl"
+    pattern-regex: '\b(global\s+.*\bKie(Session|Runtime)\b|getKieRuntime\s*\()'
+
+  # 4) Non-determinism - hard fail
+  - id: drools.nondeterminism
+    message: "Forbidden DRL pattern: non-deterministic API (time/random/uuid). Provide these values as explicit input facts."
+    severity: ERROR
+    languages: [generic]
+    paths:
+      include:
+        - "*.drl"
+    pattern-regex: '\b(System\.currentTimeMillis|Instant\.now|LocalDate(Time)?\.now|Math\.random|UUID\.randomUUID)\b'
+
+  # 5) Setter mutation - hard fail
+  - id: drools.fact.setter-mutation
+    message: "Forbidden DRL pattern: setter call detected (fact mutation). Inputs must be immutable."
+    severity: ERROR
+    languages: [generic]
+    paths:
+      include:
+        - "*.drl"
+    pattern-regex: '\.\s*set[A-Z]\w*\s*\('

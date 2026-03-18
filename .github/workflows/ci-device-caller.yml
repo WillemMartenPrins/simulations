@@ -1,0 +1,95 @@
+# ============================================================================
+# CI/CD Workflow for Device Projects
+# ============================================================================
+# This workflow invokes the reusable Python workflow for building, testing,
+# scanning, and publishing device applications.
+#
+# CUSTOMIZATION:
+# 1. Update 'working_directory' to your device path
+#    Example: devices/example-device -> devices/your-device-name
+# 2. Update 'project_name' to match your device name
+#    Example: example-device -> your-device-name
+# 3. Update 'deployment_config_file' if using a different filename
+# 4. Customize commands (init, build, test) as needed for your project
+# 5. Update job name to reflect your device
+# ============================================================================
+
+name: CI Build & Publish Device
+
+on:
+  pull_request:
+    paths:
+      - 'devices/**'  # Triggers on any device changes
+      - '.github/workflows/ci-device-caller.yml'
+
+  workflow_dispatch:
+    inputs:
+      publish_artifact:
+        description: Enable artifact publishing to Artifactory
+        type: boolean
+        required: false
+        default: false
+      version:
+        description: Version for Docker image and artifacts (required)
+        type: string
+        required: true
+
+jobs:
+  build-test-scan-publish:
+    name: Build, Test, Scan & Publish - Example Device  # TODO: Change 'Example Device' to your device name
+    uses: ./.github/workflows/ci-python-project-reusable-workflow.yml
+    with:
+      # ========================================================================
+      # Project Configuration
+      # ========================================================================
+      working_directory: devices/example-device  # TODO: Change to your device directory
+      python_version: "3.11"
+      version: ${{ inputs.version || format('0.0.0-dev-{0}', github.run_number) }}
+      application_type: Device
+      deployment_config_file: ecs-task-defn.json
+      project_name: example-device  # TODO: Change to your device name (used for Docker image)
+      artifactory_docker_repository: aci-rta-artefact-hub-docker-local.artifactory-ehv.ta.philips.com:443
+      dockerfile_path: Dockerfile
+      publish_artifact: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_artifact || false }}
+      artifactory_url: https://artifactory-ehv.ta.philips.com
+
+      # ========================================================================
+      # Build & Test Commands (Customize as needed)
+      # ========================================================================
+      init_commands: |
+        pip install --upgrade pip setuptools wheel
+        pip install -r requirements.txt
+        pip install -e .
+
+      test_commands: |
+        pytest tests/ \
+          --cov=src \
+          --cov-report=xml \
+          --cov-report=term \
+          --junitxml=test-results.xml
+
+      # ========================================================================
+      # Security Scan Commands (Optional - runs before each scan)
+      # ========================================================================
+      sonarqube_commands: |
+        pytest tests/ --cov=src --cov-report=xml
+
+      # Uncomment and customize if needed:
+      # codeql_commands: |
+      #   pip install -e .
+      
+      # blackduck_commands: |
+      #   pip install -e .
+    # ==========================================================================
+    # Secrets (Do not modify - these are configured at repository level)
+    # ==========================================================================
+    secrets:
+      SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      BLACKDUCK_TOKEN: ${{ secrets.BLACKDUCK_TOKEN }}
+      ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+      ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+      ARTIFACTORY_TOKEN: ${{ secrets.ARTIFACTORY_TOKEN }}
+      AQUA_SCAN_TOKEN: ${{ secrets.AQUA_SCAN_TOKEN }}
+      AQUA_API_KEY: ${{ secrets.AQUA_API_KEY }}
+      AQUA_API_SECRET: ${{ secrets.AQUA_API_SECRET }}

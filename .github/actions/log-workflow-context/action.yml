@@ -1,0 +1,49 @@
+name: "Log Workflow Context"
+description: "Log Workflow Context"
+
+runs:
+  using: "composite"
+
+  steps:
+    - name: Log (Non PR) # checkov:skip=CKV_GHA_2:*
+      if: ${{ github.event_name != 'pull_request' }}
+      shell: bash
+      run: |
+        echo ""
+        echo "🎯 Workflow Context"
+        echo "================================================================================"
+        echo "  GitHub Event: ${{ github.event_name }}"
+        echo "  Repository: ${{ github.repository }}"
+        echo "  Ref: ${{ github.ref }}"
+        echo "  SHA: ${{ github.sha }}"
+        echo "  Actor: ${{ github.actor }}"
+        echo "  Workflow: ${{ github.workflow }}"
+        echo "  Job: ${{ github.job }}"
+        echo "  Run ID: ${{ github.run_id }}"
+        echo "  Run Number: ${{ github.run_number }}"
+        echo "  Workflow URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        echo ""
+
+    - name: Log (PR) # checkov:skip=CKV_GHA_2:*
+      if: ${{ github.event_name == 'pull_request' }}
+      shell: bash
+      run: |
+        echo ""
+        echo "🎯 Workflow Context"
+        echo "================================================================================"
+        echo "  GitHub Event: ${{ github.event_name }}"
+        echo "  Repository: ${{ github.repository }}"
+        echo "  PR Number: ${{ github.event.pull_request.number }}"
+        echo "  PR Title: ${{ github.event.pull_request.title }}"
+        echo "  PR Author: ${{ github.event.pull_request.user.login }}"
+        echo "  PR Source Branch: ${{ github.head_ref }}"
+        echo "  PR Target Branch: ${{ github.base_ref }}"
+        echo "  Ref: ${{ github.ref }}"
+        echo "  SHA: ${{ github.sha }}"
+        echo "  Actor: ${{ github.actor }}"
+        echo "  Workflow: ${{ github.workflow }}"
+        echo "  Job: ${{ github.job }}"
+        echo "  Run ID: ${{ github.run_id }}"
+        echo "  Run Number: ${{ github.run_number }}"
+        echo "  Workflow URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        echo ""

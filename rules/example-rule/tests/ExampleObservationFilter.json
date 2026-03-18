@@ -1,0 +1,35 @@
+{
+  "filterName": "Example Observation Filter",
+  "filterVersion": "1.0.0",
+  "description": "Filter configuration for heart rate observations",
+  "filters": [
+    {
+      "parameterCode": "HR",
+      "enabled": true,
+      "conditions": {
+        "minValue": 20,
+        "maxValue": 250,
+        "requiredUnit": "bpm",
+        "dataQualityThreshold": 0.8
+      },
+      "actions": {
+        "discardOutOfRange": true,
+        "logFiltered": true
+      }
+    },
+    {
+      "parameterCode": "SPO2",
+      "enabled": false,
+      "conditions": {
+        "minValue": 0,
+        "maxValue": 100,
+        "requiredUnit": "%"
+      }
+    }
+  ],
+  "globalSettings": {
+    "enableCaching": true,
+    "cacheExpirationSeconds": 300,
+    "maxObservationsPerBatch": 1000
+  }
+}

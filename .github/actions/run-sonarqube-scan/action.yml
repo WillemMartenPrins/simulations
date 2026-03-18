@@ -1,0 +1,71 @@
+# Description:
+# Runs SonarQube analysis on the specified project directory.
+# This action supports both main branch and pull request scanning.
+
+name: 'SonarQube Scan'
+description: 'Run SonarQube analysis with support for both main branch and pull request scanning'
+
+inputs:
+  sonarqube_token:
+    description: 'SonarQube authentication token'
+    required: false
+  sonarqube_host_url:
+    description: 'SonarQube host URL'
+    required: false
+  sonarqube_args:
+    description: 'Additional SonarQube arguments'
+    required: false
+    default: ''
+  project_base_dir:
+    description: 'Project base directory (relative to repository root)'
+    required: false
+    default: '.'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Log Action Input
+      shell: bash
+      run: |
+        echo ""
+        echo "Action Input"
+        echo "================================================================================"
+        echo "  SonarQube Host URL: ${{ inputs.sonarqube_host_url }}"
+        echo "  Project Base Directory: ${{ inputs.project_base_dir }}"
+        echo "  Additional SonarQube Args: ${{ inputs.sonarqube_args || 'None' }}"
+        echo ""
+
+    - name: SonarQube Scan (Main Branch)
+      if: ${{ github.event_name != 'pull_request' }}
+      uses: SonarSource/sonarqube-scan-action@8c71dc039c2dd71d3821e89a2b58ecc7fee6ced9 # ratchet:SonarSource/sonarqube-scan-action@v5.3.0
+      env:
+        SONAR_TOKEN: ${{ inputs.sonarqube_token }}
+        SONAR_HOST_URL: ${{ inputs.sonarqube_host_url }}
+      with:
+        projectBaseDir: ${{ inputs.project_base_dir }}
+        args: >
+          ${{ inputs.sonarqube_args }}
+
+    - name: SonarQube Scan (Pull Request)
+      if: ${{ github.event_name == 'pull_request' }}
+      uses: SonarSource/sonarqube-scan-action@8c71dc039c2dd71d3821e89a2b58ecc7fee6ced9 # ratchet:SonarSource/sonarqube-scan-action@v5.3.0
+      env:
+        SONAR_TOKEN: ${{ inputs.sonarqube_token }}
+        SONAR_HOST_URL: ${{ inputs.sonarqube_host_url }}
+      with:
+        projectBaseDir: ${{ inputs.project_base_dir }}
+        args: >
+          -Dsonar.pullrequest.key=${{ github.event.pull_request.number }}
+          -Dsonar.pullrequest.branch=${{ github.head_ref }}
+          -Dsonar.pullrequest.base=${{ github.base_ref }}
+          -Dsonar.scm.revision=${{ github.event.pull_request.head.sha }}
+          ${{ inputs.sonarqube_args }}
+
+    - name: SonarQube Scan Results
+      shell: bash
+      run: |
+        if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+          echo "✅ SonarQube PR analysis completed for PR #${{ github.event.pull_request.number }}"
+        else
+          echo "✅ SonarQube branch analysis completed"
+        fi

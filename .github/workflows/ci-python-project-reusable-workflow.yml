@@ -1,0 +1,877 @@
+name: Reusable Python Build, Test and Publish
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: Working Directory for the workflow
+        type: string
+        required: true
+
+      commit_sha:
+        description: Specific commit SHA to checkout (optional, defaults to the triggered commit)
+        type: string
+        required: false
+
+      ################################################################################
+      # Python configuration
+      ################################################################################
+      python_version:
+        description: Python Version
+        type: string
+        required: false
+        default: "3.11"
+
+      version:
+        description: Version for Docker image and artifact tagging
+        type: string
+        required: true
+
+      application_type:
+        description: Application type (Algorithm or Device)
+        type: string
+        required: true
+
+      deployment_config_file:
+        description: |
+          Path to deployment configuration file
+          (lambda-deployment.json for Algorithm, ecs-task-defn.json for Device)
+        type: string
+        required: true
+
+      ################################################################################
+      # Commands
+      # - Each command can be multi-line and will be executed in a bash shell
+      # Example usage in workflow_dispatch:
+      # with:
+      #   init_commands: |
+      #     pip install --upgrade pip setuptools wheel
+      #     pip install -r requirements.txt
+      ################################################################################
+      init_commands:
+        description: |
+          Initialization commands (multi-line script), runs after checkout
+          Example: pip install --upgrade pip && pip install -r requirements.txt
+        type: string
+        required: false
+
+      build_commands:
+        description: |
+          Build commands (multi-line script)
+          Example: python -m build --wheel --sdist
+        type: string
+        required: false
+
+      test_commands:
+        description: |
+          Test commands (multi-line script)
+          Example: pytest tests/ --cov=src --cov-report=xml --cov-report=term --junitxml=test-results.xml
+        type: string
+        required: false
+
+      publish_commands:
+        description: |
+          Publish commands (multi-line script) - builds artifacts for Artifactory
+          Example: python -m build --wheel --sdist
+        type: string
+        required: false
+
+      sonarqube_commands:
+        description: |
+          SonarQube commands (multi-line script), runs just before the SonarQube scan
+          Example: pytest --cov=src --cov-report=xml
+        type: string
+        required: false
+
+      codeql_commands:
+        description: CodeQL commands (multi-line script), runs just before the CodeQL scan
+        type: string
+        required: false
+
+      blackduck_commands:
+        description: BlackDuck commands (multi-line script), runs just before the BlackDuck scan
+        type: string
+        required: false
+
+      ################################################################################
+      # External tools
+      ################################################################################
+      sonarqube_args:
+        description: Additional SonarQube arguments (multi-line script)
+        type: string
+        required: false
+
+      blackduck_args:
+        description: Additional BlackDuck arguments (multi-line script)
+        type: string
+        required: false
+
+      project_name:
+        description: Project name for Docker image and artifact naming
+        type: string
+        required: true
+
+      artifactory_docker_repository:
+        description: Artifactory Docker repository path for pushing Docker images
+        type: string
+        required: true
+
+      dockerfile_path:
+        description: Path to Dockerfile relative to working_directory
+        type: string
+        required: false
+        default: "Dockerfile"
+
+      publish_artifact:
+        description: Enable artifact publishing to Artifactory (true/false[default])
+        type: boolean
+        required: false
+
+      artifactory_url:
+        description: Artifactory server URL
+        type: string
+        required: true
+
+      ################################################################################
+      # AquaSec Configuration
+      ################################################################################
+      aqua_registry:
+        description: AquaSec registry name
+        type: string
+        required: false
+        default: "EI_CI_BRITE-RnD-ACI-BRITE_Registry"
+
+      max_critical_vulnerabilities:
+        description: Maximum allowed critical vulnerabilities
+        type: number
+        required: false
+        default: 0
+
+      max_high_vulnerabilities:
+        description: Maximum allowed high vulnerabilities
+        type: number
+        required: false
+        default: 0
+
+      generate_sbom:
+        description: Generate Software Bill of Materials (SBOM)
+        type: boolean
+        required: false
+        default: true
+
+      sbom_format:
+        description: SBOM format (spdx-json, cyclonedx-json)
+        type: string
+        required: false
+        default: "spdx-json"
+
+      sbom_artifact_name:
+        description: SBOM artifact name
+        type: string
+        required: false
+        default: ""
+
+      ################################################################################
+      # Dependency Review Configuration
+      ################################################################################
+      dependency_review_fail_on_severity:
+        description: Fail on dependency vulnerabilities of this severity or higher
+        type: string
+        required: false
+        default: "high"
+
+      dependency_review_allow_licenses:
+        description: Comma-separated list of allowed licenses
+        type: string
+        required: false
+        default: ""
+
+      dependency_review_deny_licenses:
+        description: Comma-separated list of denied licenses
+        type: string
+        required: false
+        default: ""
+
+    secrets:
+      SONAR_HOST_URL:
+        required: true
+      SONAR_TOKEN:
+        required: true
+      BLACKDUCK_TOKEN:
+        required: true
+      ARTIFACTORY_USERNAME:
+        required: true
+      ARTIFACTORY_PASSWORD:
+        required: true
+      ARTIFACTORY_TOKEN:
+        required: false
+      AQUA_SCAN_TOKEN:
+        required: false
+      AQUA_API_KEY:
+        required: false
+      AQUA_API_SECRET:
+        required: false
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: write
+  checks: write
+  actions: read
+  id-token: write
+
+jobs:
+  build-and-scan:
+    name: Python Build, Test & Security Scan
+    runs-on: [self-hosted, linux, x64, philips-code-hub, ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.commit_sha || '' }}
+
+      ################################################################################
+      # Dependency Review (PR Only)
+      ################################################################################
+      - name: Dependency Review
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@3c4e3dcb1aa7874d2c16be7d79418e9b7efd6261  # v4.8.2
+        with:
+          fail-on-severity: ${{ inputs.dependency_review_fail_on_severity }}
+          allow-licenses: ${{ inputs.dependency_review_allow_licenses }}
+          deny-licenses: ${{ inputs.dependency_review_deny_licenses }}
+          comment-summary-in-pr: always
+
+      ################################################################################
+      # Validate Inputs
+      ################################################################################
+      - name: Validate Deployment Configuration File
+        run: |
+          echo "Validating deployment configuration file..."
+          echo "Application Type: ${{ inputs.application_type }}"
+          echo "Deployment Config File: ${{ inputs.deployment_config_file }}"
+
+          # Validate application_type
+          if [[ "${{ inputs.application_type }}" != "Algorithm" && "${{ inputs.application_type }}" != "Device" ]]; then
+            echo " Error: application_type must be either 'Algorithm' or 'Device'"
+            echo "   Provided: ${{ inputs.application_type }}"
+            exit 1
+          fi
+
+          # Validate deployment config file exists
+          if [ ! -f "${{ inputs.deployment_config_file }}" ]; then
+            echo " Error: Deployment configuration file not found"
+            echo "   Expected path: ${{ inputs.deployment_config_file }}"
+            echo "   Working directory: ${{ inputs.working_directory }}"
+            ls -la || true
+            exit 1
+          fi
+
+          # Validate file extension is .json
+          if [[ "${{ inputs.deployment_config_file }}" != *.json ]]; then
+            echo " Error: Deployment configuration file must be a JSON file"
+            echo "   Provided: ${{ inputs.deployment_config_file }}"
+            exit 1
+          fi
+
+          echo " Validation passed"
+          echo "   File exists: ${{ inputs.deployment_config_file }}"
+          echo "   Application type: ${{ inputs.application_type }}"
+
+      ################################################################################
+      # Install Python
+      ################################################################################
+      - name: Install Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+        with:
+            python-version: ${{ inputs.python_version || '3.11' }}
+
+      ################################################################################
+      # Logging
+      ################################################################################
+      - name: Log Workflow Context
+        uses: ./.github/actions/log-workflow-context # ratchet:exclude
+
+      - name: Log Workflow Input
+        run: |
+          echo ""
+          echo "Workflow Input"
+          echo "================================================================================"
+          echo "Workflow Configuration:"
+          echo "  Working Directory: ${{ inputs.working_directory }}"
+          echo "  Commit SHA: ${{ inputs.commit_sha || 'default (triggered commit)' }}"
+          echo "  Python Version: ${{ inputs.python_version || '3.11' }}"
+          echo "  Version: ${{ inputs.version }}"
+          echo "  Application Type: ${{ inputs.application_type }}"
+          echo "  Project Name: ${{ inputs.project_name }}"
+          echo "  Deployment Config: ${{ inputs.deployment_config_file }}"
+          echo "  Docker Repository: ${{ inputs.artifactory_docker_repository }}"
+          echo ""
+          echo "SonarQube Configuration:"
+          echo "  Enabled: Always"
+          echo "  Arguments: ${{ inputs.sonarqube_args }}"
+          echo ""
+          echo "CodeQL Configuration:"
+          echo "  Enabled: Always"
+          echo ""
+          echo "Black Duck Configuration:"
+          echo "  Enabled: Always"
+          echo "  Arguments: ${{ inputs.blackduck_args }}"
+          echo ""
+
+      ################################################################################
+      # Initialize CodeQL (must be done before build)
+      ################################################################################
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@45cbd0c69e560cd9e7cd7f8c32362050c9b7ded2 # v4.32.2
+        with:
+          languages: python
+          source-root: ${{ inputs.working_directory }}
+
+      ################################################################################
+      # Commands and actions: Init, Build, Test
+      ################################################################################
+      - name: Run Init Commands
+        id: init-commands
+        run: |
+          cat << 'COMMANDS_EOF' | bash
+          set -e
+          ${{ inputs.init_commands || 'pip install --upgrade pip setuptools wheel' }}
+          COMMANDS_EOF
+
+      - name: Run Build Commands
+        id: build-commands
+        run: |
+          cat << 'COMMANDS_EOF' | bash
+          set -e
+          ${{ inputs.build_commands || 'pip install build && python -m build --wheel --sdist' }}
+          COMMANDS_EOF
+
+      - name: Run Test Commands
+        id: test-commands
+        run: |
+          cat << 'COMMANDS_EOF' | bash
+          set -e
+          ${{ inputs.test_commands || 'pip install -e . && pip install pytest pytest-cov && pytest --cov=. --cov-report=xml --cov-report=term --verbose' }}
+          COMMANDS_EOF
+
+      ################################################################################
+      # Detect source and test folders for SonarQube
+      ################################################################################
+      - name: Detect source and test folders
+        run: |
+          find_python_dirs() {
+            local dir_name="$1"
+            find . \
+              \( -name .venv -o -name venv -o -name node_modules -o -name __pycache__ -o -name .git -o -name build -o -name dist -o -name .tox \) -prune -o \
+              -name "$dir_name" -type d \
+              -exec sh -c 'find "$1" -name "*.py" -type f | head -1 | grep -q .' _ {} \; \
+              -print | cut -c3- | paste -sd,
+          }
+          src_folders=$(find_python_dirs "src")
+          test_folders=$(find_python_dirs "tests")
+
+          echo "Detected src folders: $src_folders"
+          echo "Detected test folders: $test_folders"
+
+          echo "src_folders=$src_folders" >> "$GITHUB_ENV"
+          echo "test_folders=$test_folders" >> "$GITHUB_ENV"
+
+      ################################################################################
+      # Run SonarQube Scan
+      ################################################################################
+      - name: SonarQube Scan
+        id: sonarqube-scan
+        uses: ./.github/actions/run-sonarqube-scan # ratchet:exclude
+        with:
+          sonarqube_host_url: ${{ secrets.SONAR_HOST_URL }}
+          sonarqube_token: ${{ secrets.SONAR_TOKEN }}
+          project_base_dir: ${{ inputs.working_directory }}
+          sonarqube_args: >
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
+            -Dsonar.language=py
+            -Dsonar.sourceEncoding=UTF-8
+            -Dsonar.python.coverage.reportPaths=coverage.xml
+            ${{ env.src_folders != '' && format('-Dsonar.sources={0}', env.src_folders) || '' }}
+            ${{ env.test_folders != '' && format('-Dsonar.tests={0}', env.test_folders) || '' }}
+            ${{ inputs.sonarqube_args }}
+
+      ################################################################################
+      # Finalize CodeQL Analysis
+      ################################################################################
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@45cbd0c69e560cd9e7cd7f8c32362050c9b7ded2 # v4.32.2
+
+      ################################################################################
+      # Run BlackDuck Scan
+      ################################################################################
+      - name: Setup Java for BlackDuck
+        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 #5.2.0
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Run BlackDuck Commands
+        if: ${{ inputs.blackduck_commands != '' }}
+        id: blackduck-commands
+        run: |
+          cat << 'COMMANDS_EOF' | bash
+          set -e
+          ${{ inputs.blackduck_commands }}
+          COMMANDS_EOF
+
+      - name: BlackDuck Scan
+        id: blackduck-scan
+        timeout-minutes: 3 # TODO: Verify and remove it later
+        continue-on-error: true # TODO: Verify and remove it later
+        uses: ./.github/actions/run-blackduck-scan # ratchet:exclude
+        with:
+          blackduck_token: ${{ secrets.BLACKDUCK_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          project_name: ${{ github.event.repository.name }}
+          sarif_create_enable: true
+          sarif_file_path: ./blackduck-report.sarif.json
+          sarif_group_sca_issues_enable: true
+          sarif_upload_enable: true
+          project_directory: ${{ inputs.working_directory }}
+          pr_comment_enable: ${{ github.event_name == 'pull_request' }}
+          detect_accuracy_required: NONE
+          detect_search_continue_enable: true
+
+      ################################################################################
+      # Build Docker Image
+      ################################################################################
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build Docker Image (No Push)
+        id: docker-build
+        uses: docker/build-push-action@601a80b39c9405e50806ae38af30926f9d957c47 # v6.19.1
+        env:
+          DOCKER_BUILDKIT: 1
+        with:
+          context: ${{ inputs.working_directory }}
+          file: ${{ inputs.working_directory }}/${{ inputs.dockerfile_path }}
+          push: false
+          load: true
+          platforms: linux/amd64
+          provenance: false
+          tags: ${{ inputs.project_name }}:${{ inputs.version }}
+
+      ################################################################################
+      # Run AquaSec Security Scan
+      ################################################################################
+      - name: Tag Image with Full Registry Path for Scanning
+        run: |
+          LOCAL_TAG="${{ inputs.project_name }}:${{ inputs.version }}"
+          SCAN_TAG="${{ inputs.artifactory_docker_repository }}/${{ inputs.project_name }}:${{ inputs.version }}"
+          echo "Tagging image for AquaSec scan: $SCAN_TAG"
+          docker tag "$LOCAL_TAG" "$SCAN_TAG"
+          docker images | grep "${{ inputs.project_name }}"
+
+      # TODO: uncomment this once Aqua creds updated
+      # - name: Scan Image with AquaSec
+      #   id: aquasec-scan
+      #   uses: philips-internal/aquasec-scan-action@d8dfe9629fea755e88d1d31fe254548954068f2d # v2.0.1
+      #   with:
+      #     # Image configuration
+      #     image_with_absolute_path: ${{ inputs.artifactory_docker_repository }}/${{ inputs.project_name }}:${{ inputs.version }}
+      #     registry: ${{ inputs.aqua_registry }}
+
+      #     # Vulnerability thresholds
+      #     max_critical_vulnerabilities: ${{ inputs.max_critical_vulnerabilities }}
+      #     max_high_vulnerabilities: ${{ inputs.max_high_vulnerabilities }}
+
+      #     # Authentication
+      #     aqua_scan_token: ${{ secrets.AQUA_SCAN_TOKEN }}
+      #     aqua_api_key: ${{ secrets.AQUA_API_KEY }}
+      #     aqua_api_secret: ${{ secrets.AQUA_API_SECRET }}
+      #     artifactory_token: ${{ secrets.ARTIFACTORY_TOKEN }}
+
+      #     # SBOM configuration
+      #     generate_sbom: ${{ inputs.generate_sbom }}
+      #     sbom_format: ${{ inputs.sbom_format }}
+      #     sbom_artifact_name: ${{ inputs.sbom_artifact_name != '' && inputs.sbom_artifact_name || format('{0}-{1}-sbom', inputs.project_name, inputs.version) }}
+
+      ################################################################################
+      # Package Deployment Configuration
+      ################################################################################
+      - name: Package Deployment Configuration
+        id: package-deployment
+        run: |
+          echo "Packaging deployment configuration with SHA256 checksums..."
+
+          APPLICATION_TYPE="${{ inputs.application_type }}"
+          VERSION="${{ inputs.version }}"
+          PROJECT_NAME="${{ inputs.project_name }}"
+
+          # Determine deployment file pattern based on application type
+          if [ "$APPLICATION_TYPE" = "Algorithm" ]; then
+            FILE_PATTERN="*-deployment.json"
+          elif [ "$APPLICATION_TYPE" = "Device" ]; then
+            FILE_PATTERN="*-task-defn.json"
+          else
+            echo "❌ Invalid application type: $APPLICATION_TYPE"
+            exit 1
+          fi
+
+          # Find all deployment files matching pattern
+          DEPLOYMENT_FILES=($(ls $FILE_PATTERN 2>/dev/null))
+          
+          if [ ${#DEPLOYMENT_FILES[@]} -eq 0 ]; then
+            echo "❌ No deployment files found matching pattern: $FILE_PATTERN"
+            exit 1
+          fi
+          
+          echo "Found ${#DEPLOYMENT_FILES[@]} deployment file(s):"
+          for file in "${DEPLOYMENT_FILES[@]}"; do
+            echo "  - $file"
+          done
+
+          # Generate SHA256 files for each deployment file with LF normalization
+          echo ""
+          echo "Generating SHA256 files for all deployment configurations..."
+          for deployment_file in "${DEPLOYMENT_FILES[@]}"; do
+            echo "Processing: $deployment_file"
+            
+            # Normalize to LF and calculate SHA256
+            # tr -d '\r' removes carriage returns, ensuring LF-only line endings
+            hash=$(tr -d '\r' < "$deployment_file" | sha256sum | awk '{print $1}')
+            
+            # Write hash to .sha256 file
+            echo -n "$hash" > "${deployment_file}.sha256"
+            
+            echo "  ✅ SHA256: $hash"
+            echo "  ✅ Written to: ${deployment_file}.sha256"
+          done
+          
+          echo "✅ All SHA256 files generated successfully"
+
+          # Package all deployment files and their SHA256 files into zip
+          ZIP_NAME="${PROJECT_NAME}-deployment-${VERSION}.zip"
+          rm -f "$ZIP_NAME"
+          
+          FILES_TO_ZIP=()
+          for deployment_file in "${DEPLOYMENT_FILES[@]}"; do
+            FILES_TO_ZIP+=("$deployment_file" "${deployment_file}.sha256")
+          done
+          
+          zip "$ZIP_NAME" "${FILES_TO_ZIP[@]}"
+
+          if [ $? -ne 0 ]; then
+            echo "❌ Zip creation failed"
+            exit 1
+          fi
+
+          echo ""
+          echo "✅ Successfully packaged: $ZIP_NAME"
+          echo "   Contents:"
+          for deployment_file in "${DEPLOYMENT_FILES[@]}"; do
+            echo "     - $deployment_file"
+            echo "     - ${deployment_file}.sha256"
+          done
+          
+          echo "zip_file=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          echo "deployment_files=${DEPLOYMENT_FILES[@]}" >> "$GITHUB_OUTPUT"
+
+      ################################################################################
+      # Upload Artifacts for Publishing
+      ################################################################################
+      - name: Upload Deployment Package
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: deployment-package
+          path: ${{ inputs.working_directory }}/${{ steps.package-deployment.outputs.zip_file }}
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Save Docker Image to Archive
+        run: |
+          echo "Saving Docker image to tar archive..."
+          docker save ${{ inputs.project_name }}:${{ inputs.version }} -o docker-image.tar
+          echo " Docker image saved"
+
+      - name: Upload Docker Image Archive
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: docker-image
+          path: ${{ inputs.working_directory }}/docker-image.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  ################################################################################
+  # Job: Publish Artifacts
+  ################################################################################
+  publish-artifacts:
+    name: Publish Docker Image & Deployment Config
+    needs: [build-and-scan]
+    runs-on: [self-hosted, linux, x64, philips-code-hub, ubuntu-latest]
+    if: ${{ inputs.publish_artifact == true }}
+    environment: artifactory
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      ################################################################################
+      # Download Artifacts
+      ################################################################################
+      - name: Download Deployment Package
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: deployment-package
+          path: ./deployment
+
+      - name: Download Docker Image
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: docker-image
+          path: ./docker
+
+      ################################################################################
+      # Load and Push Docker Image
+      ################################################################################
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Load Docker Image
+        run: |
+          echo "Loading Docker image from archive..."
+          docker load -i ./docker/docker-image.tar
+          echo " Docker image loaded"
+          docker images
+
+      - name: Login to Artifactory Docker Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ inputs.artifactory_docker_repository }}
+          username: ${{ secrets.ARTIFACTORY_USERNAME }}
+          password: ${{ secrets.ARTIFACTORY_PASSWORD }}
+
+      - name: Extract Customer Name
+        id: extract-customer
+        run: |
+          REPO_NAME="${{ github.event.repository.name }}"
+          # Extract customer name from pattern: aci-<customer>-codev-sample
+          CUSTOMER_NAME="${REPO_NAME#aci-}"  # Remove aci- prefix
+          CUSTOMER_NAME="${CUSTOMER_NAME%-codev-sample}"  # Remove -codev-sample suffix
+          echo "customer_name=${CUSTOMER_NAME}" >> $GITHUB_OUTPUT
+          echo "Extracted customer name: ${CUSTOMER_NAME}"
+
+      - name: Tag and Push Docker Image
+        id: push-docker
+        run: |
+          echo "Tagging and pushing Docker image..."
+
+          APPLICATION_TYPE="${{ inputs.application_type }}"
+          CUSTOMER_NAME="${{ steps.extract-customer.outputs.customer_name }}"
+          
+          # Normalize application type to package type for Artifactory path
+          if [ "$APPLICATION_TYPE" = "Algorithm" ]; then
+            PACKAGE_TYPE="algos"
+          elif [ "$APPLICATION_TYPE" = "Device" ]; then
+            PACKAGE_TYPE="apps"
+          else
+            echo " Invalid application type: $APPLICATION_TYPE"
+            exit 1
+          fi
+
+          LOCAL_TAG="${{ inputs.project_name }}:${{ inputs.version }}"
+          REMOTE_TAG="${{ inputs.artifactory_docker_repository }}/${CUSTOMER_NAME}/${PACKAGE_TYPE}/${{ inputs.project_name }}:${{ inputs.version }}"
+
+          echo "Local tag: $LOCAL_TAG"
+          echo "Remote tag: $REMOTE_TAG"
+
+          docker tag "$LOCAL_TAG" "$REMOTE_TAG"
+          docker push "$REMOTE_TAG"
+
+          if [ $? -eq 0 ]; then
+            echo " Docker image pushed successfully"
+            echo "docker_image=$REMOTE_TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo " Failed to push Docker image"
+            exit 1
+          fi
+
+      - name: Verify Docker Image in Artifactory
+        run: |
+          echo "Verifying Docker image in Artifactory..."
+          
+          APPLICATION_TYPE="${{ inputs.application_type }}"
+          CUSTOMER_NAME="${{ steps.extract-customer.outputs.customer_name }}"
+          
+          # Normalize application type to package type
+          if [ "$APPLICATION_TYPE" = "Algorithm" ]; then
+            PACKAGE_TYPE="algos"
+          elif [ "$APPLICATION_TYPE" = "Device" ]; then
+            PACKAGE_TYPE="apps"
+          else
+            echo " Invalid application type: $APPLICATION_TYPE"
+            exit 1
+          fi
+          
+          REMOTE_TAG="${{ inputs.artifactory_docker_repository }}/${CUSTOMER_NAME}/${PACKAGE_TYPE}/${{ inputs.project_name }}:${{ inputs.version }}"
+          
+          echo "Verifying image: $REMOTE_TAG"
+          
+          if docker manifest inspect "$REMOTE_TAG" > /dev/null 2>&1; then
+            echo " Docker image verified in Artifactory"
+            echo "   Image: $REMOTE_TAG"
+          else
+            echo " Verification failed"
+            exit 1
+          fi
+
+      ################################################################################
+      # Upload Deployment Configuration to Artifactory
+      ################################################################################
+      - name: Upload Deployment Configuration to Artifactory
+        id: upload-deployment
+        env:
+          ARTIFACTORY_URL: ${{ inputs.artifactory_url }}
+          ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+          ARTIFACTORY_REPO: aci-rta-artefact-hub-generic-local
+        run: |
+          echo "Uploading deployment configuration to Artifactory..."
+
+          ZIP_FILE=$(find ./deployment -name "*.zip" -type f | head -n 1)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo " No deployment ZIP file found"
+            exit 1
+          fi
+
+          ZIP_NAME=$(basename "$ZIP_FILE")
+          APPLICATION_TYPE="${{ inputs.application_type }}"
+          PROJECT_NAME="${{ inputs.project_name }}"
+          VERSION="${{ inputs.version }}"
+          CUSTOMER_NAME="${{ steps.extract-customer.outputs.customer_name }}"
+
+          # Normalize application type to package type for Artifactory path
+          if [ "$APPLICATION_TYPE" = "Algorithm" ]; then
+            PACKAGE_TYPE="algos"
+          elif [ "$APPLICATION_TYPE" = "Device" ]; then
+            PACKAGE_TYPE="apps"
+          else
+            echo " Invalid application type: $APPLICATION_TYPE"
+            exit 1
+          fi
+
+          # Construct Artifactory path based on package type
+          ARTIFACTORY_PATH="${CUSTOMER_NAME}/${PACKAGE_TYPE}/${PROJECT_NAME}/${VERSION}"
+          UPLOAD_URL="${ARTIFACTORY_URL}/artifactory/${ARTIFACTORY_REPO}/${ARTIFACTORY_PATH}/${ZIP_NAME}"
+
+          echo "Uploading: $ZIP_NAME"
+          echo "To: $UPLOAD_URL"
+
+          curl -u "${ARTIFACTORY_USERNAME}:${ARTIFACTORY_PASSWORD}" \
+            -X PUT \
+            -T "$ZIP_FILE" \
+            -H "X-Checksum-Sha256:$(sha256sum "$ZIP_FILE" | awk '{print $1}')" \
+            "$UPLOAD_URL"
+
+          if [ $? -eq 0 ]; then
+            echo "✅ Deployment configuration uploaded successfully"
+            
+            # Create and upload .sha256 file for the ZIP
+            SHA256_VALUE=$(sha256sum "$ZIP_FILE" | awk '{print $1}')
+            SHA256_FILE="${ZIP_FILE}.sha256"
+            echo "$SHA256_VALUE" > "$SHA256_FILE"
+            
+            SHA256_UPLOAD_URL="${UPLOAD_URL}.sha256"
+            echo "Uploading SHA256 checksum: ${ZIP_NAME}.sha256"
+            
+            curl -u "${ARTIFACTORY_USERNAME}:${ARTIFACTORY_PASSWORD}" \
+              -X PUT \
+              -T "$SHA256_FILE" \
+              "$SHA256_UPLOAD_URL"
+            
+            if [ $? -eq 0 ]; then
+              echo "✅ SHA256 file uploaded successfully"
+            else
+              echo "⚠️  Warning: SHA256 file upload failed (non-critical)"
+            fi
+            
+            echo "deployment_zip=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+            echo "artifactory_path=$ARTIFACTORY_PATH" >> "$GITHUB_OUTPUT"
+          else
+            echo "❌ Failed to upload deployment configuration"
+            exit 1
+          fi
+
+      - name: Verify Deployment Configuration in Artifactory
+        env:
+          ARTIFACTORY_URL: ${{ inputs.artifactory_url }}
+          ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+          ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+          ARTIFACTORY_REPO: aci-rta-artefact-hub-generic-local
+        run: |
+          echo "Verifying deployment configuration in Artifactory..."
+
+          ZIP_NAME="${{ steps.upload-deployment.outputs.deployment_zip }}"
+          APPLICATION_TYPE="${{ inputs.application_type }}"
+          PROJECT_NAME="${{ inputs.project_name }}"
+          VERSION="${{ inputs.version }}"
+          CUSTOMER_NAME="${{ steps.extract-customer.outputs.customer_name }}"
+          
+          # Normalize application type to package type
+          if [ "$APPLICATION_TYPE" = "Algorithm" ]; then
+            PACKAGE_TYPE="algos"
+          elif [ "$APPLICATION_TYPE" = "Device" ]; then
+            PACKAGE_TYPE="apps"
+          else
+            echo " Invalid application type: $APPLICATION_TYPE"
+            exit 1
+          fi
+          
+          ARTIFACTORY_PATH="${CUSTOMER_NAME}/${PACKAGE_TYPE}/${PROJECT_NAME}/${VERSION}"
+          VERIFY_URL="${ARTIFACTORY_URL}/artifactory/${ARTIFACTORY_REPO}/${ARTIFACTORY_PATH}/${ZIP_NAME}"
+
+          echo "Verifying: $ZIP_NAME"
+          echo "URL: $VERIFY_URL"
+
+          HTTP_STATUS=$(curl -u "${ARTIFACTORY_USERNAME}:${ARTIFACTORY_PASSWORD}" \
+            -o /dev/null \
+            -w "%{http_code}" \
+            -s \
+            "$VERIFY_URL")
+
+          if [ "$HTTP_STATUS" -eq 200 ]; then
+            echo " Deployment configuration verified (HTTP $HTTP_STATUS)"
+          else
+            echo " Verification failed (HTTP $HTTP_STATUS)"
+            exit 1
+          fi
+
+      ################################################################################
+      # Publish Summary
+      ################################################################################
+      - name: Publish Summary
+        if: always()
+        env:
+          ARTIFACTORY_URL: ${{ inputs.artifactory_url }}
+          ARTIFACTORY_REPO: aci-rta-artefact-hub-generic-local
+        run: |
+          echo "## Artifactory Publish Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Docker Image" >> $GITHUB_STEP_SUMMARY
+          echo "**Image:** \`${{ steps.push-docker.outputs.docker_image }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Version:** \`${{ inputs.version }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Deployment Configuration" >> $GITHUB_STEP_SUMMARY
+          echo "**Application Type:** \`${{ inputs.application_type }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Repository:** \`${ARTIFACTORY_REPO}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Path:** \`${{ steps.upload-deployment.outputs.artifactory_path }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**File:** \`${{ steps.upload-deployment.outputs.deployment_zip }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          ARTIFACT_URL="${ARTIFACTORY_URL}/artifactory/${ARTIFACTORY_REPO}/${{ steps.upload-deployment.outputs.artifactory_path }}/"
+          echo "**Artifactory URL:** ${ARTIFACT_URL}" >> $GITHUB_STEP_SUMMARY

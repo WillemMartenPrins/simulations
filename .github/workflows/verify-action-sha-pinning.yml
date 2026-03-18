@@ -1,0 +1,18 @@
+name: Verify Action SHA Pinning
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize]
+    paths:
+      - .github/workflows/**
+
+permissions: read-all
+
+jobs:
+  harden_security:
+    name: Harden GitHub Actions Security
+    runs-on: [self-hosted, linux, x64, philips-code-hub, ubuntu-latest]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Ensure SHA pinned actions
+        uses: zgosalvez/github-actions-ensure-sha-pinned-actions@d5d20e15f2736816ee0e001ba8b24b54d9ffcff4  # v5.0.0

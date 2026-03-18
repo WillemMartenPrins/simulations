@@ -1,0 +1,26 @@
+{
+  "applicationName": "Example Rule Application",
+  "applicationVersion": "1.0.0",
+  "ruleEngine": {
+    "type": "drools",
+    "version": "8.44.0",
+    "sessionType": "stateless"
+  },
+  "rules": [
+    {
+      "ruleFile": "ExampleRule.drl",
+      "enabled": true,
+      "priority": 1
+    }
+  ],
+  "parameters": {
+    "highHeartRateThreshold": 100,
+    "lowHeartRateThreshold": 40,
+    "alertRetentionPeriod": 3600
+  },
+  "logging": {
+    "level": "INFO",
+    "enableRuleExecution": true,
+    "enablePerformanceMetrics": true
+  }
+}

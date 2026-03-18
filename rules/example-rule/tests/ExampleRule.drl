@@ -1,0 +1,53 @@
+package com.philips.rea.rules.example;
+
+import com.philips.rea.model.Observation;
+import com.philips.rea.model.Alert;
+import com.philips.rea.model.AlertSeverity;
+
+// Example rule: Detect high heart rate
+rule "High Heart Rate Alert"
+    when
+        $obs : Observation(
+            parameterCode == "HR",
+            value > 100,
+            unit == "bpm"
+        )
+    then
+        Alert alert = new Alert();
+        alert.setTitle("High Heart Rate Detected");
+        alert.setMessage("Heart rate is " + $obs.getValue() + " " + $obs.getUnit());
+        alert.setSeverity(AlertSeverity.WARNING);
+        alert.setObservationId($obs.getId());
+        insert(alert);
+end
+
+// Example rule: Detect low heart rate
+rule "Low Heart Rate Alert"
+    when
+        $obs : Observation(
+            parameterCode == "HR",
+            value < 40,
+            unit == "bpm"
+        )
+    then
+        Alert alert = new Alert();
+        alert.setTitle("Low Heart Rate Detected");
+        alert.setMessage("Heart rate is " + $obs.getValue() + " " + $obs.getUnit());
+        alert.setSeverity(AlertSeverity.CRITICAL);
+        alert.setObservationId($obs.getId());
+        insert(alert);
+end
+
+// Example rule: Normal heart rate (no alert)
+rule "Normal Heart Rate"
+    when
+        $obs : Observation(
+            parameterCode == "HR",
+            value >= 40,
+            value <= 100,
+            unit == "bpm"
+        )
+    then
+        // No alert needed for normal heart rate
+        System.out.println("Normal heart rate: " + $obs.getValue() + " bpm");
+end

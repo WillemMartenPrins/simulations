@@ -1,0 +1,406 @@
+# NOTE:
+# See the run-blackduck-scan workflow for easier usage! (.github/workflows/run-blackduck-scan)
+
+################################################################################
+# Requirements
+################################################################################
+# - Java (version 8 or higher) must be installed before running this action.
+#   Install Java using actions/setup-java or an equivalent tool in your workflow.
+#   See: https://documentation.blackduck.com/bundle/detect/page/gettingstarted/requirements.html
+
+################################################################################
+# Scan Type Behavior
+################################################################################
+# By default, the underlying BlackDuck GitHub Action automatically chooses the scan type:
+#   - Rapid scan for pull requests (PRs)
+#   - Full scan for other events (e.g., pushes to main branch)
+#
+# This composite action allows you to explicitly control the scan type using the 'scan_full_enable' input:
+#   - Set 'scan_full_enable: true' (case-sensitive) to force a full scan (recommended for maximum coverage)
+#   - Leave 'scan_full_enable' empty to use autodetect (full scan for non-PR, rapid scan for PR)
+#   - Any other value is invalid and will result in no scan being run, with a clear log message.
+#
+# Note: Full scans are recommended for most use cases, as rapid scans may miss some vulnerabilities,
+# especially in dependency-heavy languages like Python.
+
+################################################################################
+# References
+################################################################################
+# - BlackDuck GitHub Integration:
+#     https://documentation.blackduck.com/bundle/bridge/page/documentation/c_github-blackduck.html
+# - Quickstart Guide:
+#     https://documentation.blackduck.com/bundle/bridge/page/documentation/t_github-blackduck-quickstart.html
+# - Complete List of Bridge Commands:
+#     https://documentation.blackduck.com/bundle/bridge/page/documentation/c_complete-list-of-bridge-commands.html#topic_w4s_lvr_5xb__section_qhs_hmy_yxb
+# - Detect Properties:
+#     https://documentation.blackduck.com/bundle/detect/page/properties/all-properties.html
+# - Detector Cascade:
+#     https://documentation.blackduck.com/bundle/detect/page/runningdetect/detectorcascade.html
+# - Including/Excluding Detectors:
+#     https://documentation.blackduck.com/bundle/detect/page/runningdetect/includingexcluding/detectors.html
+# - Community Article (Exclude Detectors):
+#     https://community.blackduck.com/s/article/Exclude-detectors-when-submitting-a-scan-using-Synopsys-Detect
+# - Available Bridge CLI versions
+#     https://repo.blackduck.com/bds-integrations-release/com/blackduck/integration/bridge/binaries/bridge-cli-bundle/
+
+name: 'BlackDuck Security Scan'
+description: 'Run BlackDuck security analysis with configurable language support'
+
+inputs:
+  ################################################################################
+  # Project Configuration
+  ################################################################################
+  # The name of the project being scanned.
+  # Example: github.event.repository.name
+  project_name:
+    description: The project name
+    required: true
+
+  # The root directory where the scan should start, relative to the project workspace.
+  # Example: backend/app
+  project_directory:
+    description: Root directory to start the scan (relative to the project workspace)
+    required: false
+    default: ''
+
+  # The URL of the Black Duck server instance.
+  host_url:
+    description: The URL where Black Duck is hosted
+    required: false
+    default: 'https://blackduck.philips.com'
+
+  ################################################################################
+  # Scan Configuration
+  ################################################################################
+  # Controls which severity levels of vulnerabilities should cause a scan to fail.
+  # Valid values (comma-separated):
+  #   - ALL, NONE, BLOCKER, CRITICAL, MAJOR, MINOR, OK, TRIVIAL, UNSPECIFIED
+  scan_failure_severities:
+    description: 'Comma-separated list of severity levels that cause a scan to fail. Default: BLOCKER,CRITICAL,MAJOR.'
+    required: false
+    default: 'BLOCKER,CRITICAL,MAJOR'
+
+  # Whether to perform a full scan (true) or use autodetect (empty).
+  # Leave empty to autodetect scan mode (BlackDuck will choose based on event type).
+  # Accepts: true for full scan; empty for autodetect
+  scan_full_enable:
+    description: 'Leave empty to autodetect, set to true for a full scan. Default: empty.'
+    required: false
+    default: ''
+
+  # If enabled, a comment will be added to the Pull Request with the scan results.
+  # When a full scan is performed, PR comments are not created.
+  pr_comment_enable:
+    description: 'Enable PR comment with scan results (ignored for full scans). Default: false.'
+    required: false
+    default: 'false'
+
+  # Marks the build status in the pull request based on scan results.
+  # Valid values: success, failure
+  mark_build_status:
+    description: 'Mark the build status in the pull request. Valid values: success, failure. Default: failure.'
+    required: false
+    default: 'failure'
+
+  # Version of Bridge CLI to download, if nothing is provided latest will be used
+  # See https://repo.blackduck.com/bds-integrations-release/com/blackduck/integration/bridge/binaries/bridge-cli-bundle/
+  bridgecli_download_version:
+    description: 'Version of Bridge CLI to download (e.g., 3.8.0)'
+    required: false
+    default: ''
+
+  ################################################################################
+  # Detector Configuration
+  ################################################################################
+  # Comma-separated list of detector types to include in the scan.
+  # By default, all detectors are run if no value is provided.
+  # Valid values: ALL or specific detector types (e.g., GRADLE,MAVEN,NPM)
+  # If both included_detector_types and excluded_detector_types are set, exclusion takes precedence.
+  included_detector_types:
+    description: 'Comma-separated list of detector types to include (ALL for all detectors). Default: ALL.'
+    required: false
+    default: 'ALL'
+
+  # Comma-separated list of detector types to exclude from the scan.
+  # Valid values: NONE or specific detector types (e.g., GRADLE,MAVEN,NPM)
+  excluded_detector_types:
+    description: 'Comma-separated list of detector types to exclude (NONE for no exclusions). Default: NONE.'
+    required: false
+    default: 'NONE'
+
+  # The maximum directory depth to search when detecting files for scanning.
+  detect_search_depth:
+    description: 'Specify the maximum directory depth for detection. Default: 4.'
+    required: false
+    default: '4'
+
+  # Controls whether detector nesting rules are enforced during scans.
+  # false: Apply nesting rules (default); detectors skip subdirectories if already run in parent.
+  # true: Disable nesting rules; detectors run independently in all subdirectories.
+  detect_search_continue_enable:
+    description: 'Set to true to disable detector nesting rules, false to enable. Default: false.'
+    required: false
+    default: 'false'
+
+  # Specifies the minimum accuracy level required for each detector during a scan.
+  # Valid values: HIGH, LOW, NONE
+  detect_accuracy_required:
+    description: 'Specify the minimum accuracy required for detectors (HIGH, LOW, NONE). Default: NONE.'
+    required: false
+    default: "NONE"
+
+  ################################################################################
+  # Sarif Configuration
+  ################################################################################
+  sarif_create_enable:
+    description: 'Enable creation of SARIF report. Default: false.'
+    required: false
+    default: 'false'
+
+  # Specifies the file path for the SARIF report.
+  sarif_file_path:
+    description: 'Specify the SARIF report file path. Default: ./blackduck-report.sarif.json'
+    required: false
+    default: './blackduck-report.sarif.json'
+
+  # Defines which severities should be included in the SARIF report.
+  # Valid values (comma-separated): BLOCKER, CRITICAL, HIGH, MEDIUM, LOW, TRIVIAL
+  sarif_severities:
+    description: 'Comma-separated severities to include in SARIF report. Default: BLOCKER,CRITICAL,HIGH,MEDIUM.'
+    required: false
+    default: 'BLOCKER,CRITICAL,HIGH,MEDIUM'
+
+  # Enable grouping of SCA (Software Composition Analysis) issues in the SARIF report.
+  sarif_group_sca_issues_enable:
+    description: 'Enable grouping of SCA issues in SARIF report. Default: false.'
+    required: false
+    default: 'false'
+
+  # Enable uploads of the SARIF report to GitHub Advanced Security.
+  sarif_upload_enable:
+    description: 'Enable SARIF report upload to GitHub Advanced Security. Default: false.'
+    required: false
+    default: 'false'
+
+  ################################################################################
+  # Diagnostics Configuration
+  ################################################################################
+  # Controls whether diagnostic information is included in the scan results.
+  # When enabled, Detect generates and persists a ZIP file containing logs,
+  # environment details, and detector execution traces to help troubleshoot issues.
+  # false: Do not include diagnostics (default).
+  # true: Generate and persist a diagnostics ZIP file with the scan results.
+  include_diagnostics_enable:
+    description: 'Include diagnostic information in the scan results. Default: false.'
+    required: false
+    default: 'false'
+
+  ################################################################################
+  # Environment Variables
+  ################################################################################
+  env_vars:
+    description: Multi-line string of environment variables in KEY=VALUE format
+    required: false
+
+  env_vars_as_json:
+    description: JSON object of environment variables
+    required: false
+
+  ################################################################################
+  # Secrets
+  ################################################################################
+  github_token:
+    description: 'GitHub token for API access'
+    required: true
+  blackduck_token:
+    description: 'BlackDuck authentication token'
+    required: true
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Validate Configuration
+      shell: bash
+      run: |
+        echo "Validating BlackDuck requirements..."
+
+        # Check Java requirement
+        if ! command -v java >/dev/null 2>&1; then
+          echo "❌ Java is required but not found in PATH"
+          echo "Please install Java ≥ 8 before running this action"
+          exit 1
+        fi
+
+        # Check if project directory exists
+        project_dir="${{ github.workspace }}/${{ inputs.project_directory }}"
+        if [ ! -d "$project_dir" ]; then
+          echo "❌ Project directory does not exist: $project_dir"
+          echo "Please verify the project_directory input parameter"
+          exit 1
+        fi
+
+        echo "✅ Configuration validation passed"
+
+    - name: Log Action Input
+      shell: bash
+      run: |
+        echo ""
+        echo "Action Input"
+        echo "========================================"
+        echo "Project Configuration:"
+        echo "  Project Name: ${{ inputs.project_name }}"
+        echo "  Project Directory: ${{ github.workspace }}/${{ inputs.project_directory }}"
+        echo "  Host URL: ${{ inputs.host_url }}"
+        echo ""
+        echo "Scan Configuration:"
+        if [ -n "${{ inputs.bridgecli_download_version }}" ]; then
+          echo "  Bridge CLI Version: ${{ inputs.bridgecli_download_version }}"
+        else
+          echo "  Bridge CLI Version: latest"
+        fi
+        echo "  Scan Failure Severities: ${{ inputs.scan_failure_severities }}"
+        if [ -z "${{ inputs.scan_full_enable }}" ]; then
+          echo "  Scan Mode: autodetect"
+        elif [ "${{ inputs.scan_full_enable }}" = "true" ]; then
+          echo "  Scan Mode: full"
+        else
+          echo "  Scan Mode: ❗❗ unknown (input must be empty or true) ❗❗"
+        fi
+        echo "  PR Comment Enable: ${{ fromJSON(inputs.pr_comment_enable) }}"
+        echo "  Mark Build Status: ${{ inputs.mark_build_status }}"
+        echo ""
+        echo "Detection Configuration:"
+        echo "  Included Detector Types: ${{ inputs.included_detector_types }}"
+        echo "  Excluded Detector Types: ${{ inputs.excluded_detector_types }}"
+        echo "  Search Depth: ${{ inputs.detect_search_depth }}"
+        echo "  Search Continue Enable: ${{ inputs.detect_search_continue_enable }}"
+        echo "  Accuracy Required: ${{ inputs.detect_accuracy_required }}"
+        echo ""
+        echo "SARIF Configuration:"
+        echo "  SARIF Create Enable: ${{ fromJSON(inputs.sarif_create_enable) }}"
+        echo "  SARIF File Path: ${{ inputs.sarif_file_path }}"
+        echo "  SARIF Severities: ${{ inputs.sarif_severities }}"
+        echo "  SARIF Group SCA Issues: ${{ fromJSON(inputs.sarif_group_sca_issues_enable) }}"
+        echo "  SARIF Upload Report: ${{ fromJSON(inputs.sarif_upload_enable) }}"
+        echo ""
+        echo "Diagnostics:"
+        echo "  Include Diagnostics: ${{ fromJSON(inputs.include_diagnostics_enable) }}"
+        echo ""
+        echo "Runtime Context:"
+        echo "  GitHub Event: ${{ github.event_name }}"
+        echo "  Repository: ${{ github.repository }}"
+        if [ "${{ github.event_name }}" = "pull_request" ]; then
+          echo "  PR Number: ${{ github.event.pull_request.number }}"
+          echo "  PR Source Branch: ${{ github.head_ref }}"
+          echo "  PR Target Branch: ${{ github.base_ref }}"
+        else
+          echo "  Branch: ${{ github.ref_name }}"
+        fi
+        echo "  Ref: ${{ github.ref }}"
+        echo "  SHA: ${{ github.sha }}"
+        echo ""
+        echo "Starting BlackDuck scan with above configuration..."
+        echo ""
+
+    - name: BlackDuck Security Scan (Forced full/rapid scan)
+      id: blackduck-scan-forced
+      if: ${{ inputs.scan_full_enable != '' && inputs.scan_full_enable == 'true' }}
+      uses: blackduck-inc/black-duck-security-scan@b66d96c5a078070162210d23e79843a5e66a92ac # ratchet:blackduck-inc/black-duck-security-scan@v2.3.0
+      env:
+        DETECT_PROJECT_NAME: ${{ inputs.project_name }}
+        DETECT_PROJECT_VERSION_NAME: ${{ github.event_name != 'pull_request' && github.ref_name || github.event.pull_request.base.ref }}
+        DETECT_ACCURACY_REQUIRED: ${{ inputs.detect_accuracy_required }}
+        DETECT_EXCLUDED_DETECTOR_TYPES: ${{ inputs.excluded_detector_types }}
+        DETECT_INCLUDED_DETECTOR_TYPES: ${{ inputs.included_detector_types }}
+        DETECT_DETECTOR_SEARCH_CONTINUE: ${{ fromJSON(inputs.detect_search_continue_enable) }}
+      with:
+        ################################################################################
+        # Project Configuration
+        ################################################################################
+        blackducksca_url: ${{ inputs.host_url }}
+        project_directory: ${{ github.workspace }}/${{ inputs.project_directory }}
+
+        ################################################################################
+        # Scan Configuration
+        ################################################################################
+        blackducksca_scan_failure_severities: ${{ inputs.scan_failure_severities }}
+        blackducksca_prcomment_enabled: ${{ fromJSON(inputs.pr_comment_enable) }}
+        blackducksca_scan_full: true
+        mark_build_status: ${{ inputs.mark_build_status }}
+        bridgecli_download_version: ${{ inputs.bridgecli_download_version}}
+
+        ################################################################################
+        # Detector Configuration
+        ################################################################################
+        detect_search_depth: ${{ inputs.detect_search_depth }}
+
+        ################################################################################
+        # SARIF Configuration
+        ################################################################################
+        blackducksca_reports_sarif_create: ${{ fromJSON(inputs.sarif_create_enable) }}
+        blackducksca_reports_sarif_file_path: ${{ inputs.sarif_file_path }}
+        blackducksca_reports_sarif_severities: ${{ inputs.sarif_severities }}
+        blackducksca_reports_sarif_groupSCAIssues: ${{ fromJSON(inputs.sarif_group_sca_issues_enable) }}
+        blackducksca_upload_sarif_report: ${{ fromJSON(inputs.sarif_upload_enable) }}
+
+        ################################################################################
+        # Diagnostics Configuration
+        ################################################################################
+        include_diagnostics: ${{ fromJSON(inputs.include_diagnostics_enable) }}
+
+        ################################################################################
+        # Secrets
+        ################################################################################
+        github_token: ${{ inputs.github_token }}
+        blackducksca_token: ${{ inputs.blackduck_token }}
+
+    - name: BlackDuck Security Scan (Autodetect)
+      id: blackduck-scan-autodetect
+      if: ${{ inputs.scan_full_enable == '' }}
+      uses: blackduck-inc/black-duck-security-scan@b66d96c5a078070162210d23e79843a5e66a92ac # ratchet:blackduck-inc/black-duck-security-scan@v2.3.0
+      env:
+        DETECT_PROJECT_NAME: ${{ inputs.project_name }}
+        DETECT_PROJECT_VERSION_NAME: ${{ github.event_name != 'pull_request' && github.ref_name || github.event.pull_request.base.ref }}
+        DETECT_ACCURACY_REQUIRED: ${{ inputs.detect_accuracy_required }}
+        DETECT_EXCLUDED_DETECTOR_TYPES: ${{ inputs.excluded_detector_types }}
+        DETECT_INCLUDED_DETECTOR_TYPES: ${{ inputs.included_detector_types }}
+        DETECT_DETECTOR_SEARCH_CONTINUE: ${{ fromJSON(inputs.detect_search_continue_enable) }}
+      with:
+        ################################################################################
+        # Project Configuration
+        ################################################################################
+        blackducksca_url: ${{ inputs.host_url }}
+        project_directory: ${{ github.workspace }}/${{ inputs.project_directory }}
+
+        ################################################################################
+        # Scan Configuration
+        ################################################################################
+        blackducksca_scan_failure_severities: ${{ inputs.scan_failure_severities }}
+        blackducksca_prcomment_enabled: ${{ fromJSON(inputs.pr_comment_enable) }}
+        mark_build_status: ${{ inputs.mark_build_status }}
+        bridgecli_download_version: ${{ inputs.bridgecli_download_version }}
+
+        ################################################################################
+        # Detector Configuration
+        ################################################################################
+        detect_search_depth: ${{ inputs.detect_search_depth }}
+
+        ################################################################################
+        # SARIF Configuration
+        ################################################################################
+        blackducksca_reports_sarif_create: ${{ fromJSON(inputs.sarif_create_enable) }}
+        blackducksca_reports_sarif_file_path: ${{ inputs.sarif_file_path }}
+        blackducksca_reports_sarif_severities: ${{ inputs.sarif_severities }}
+        blackducksca_reports_sarif_groupSCAIssues: ${{ fromJSON(inputs.sarif_group_sca_issues_enable) }}
+        blackducksca_upload_sarif_report: ${{ fromJSON(inputs.sarif_upload_enable) }}
+
+        ################################################################################
+        # Diagnostics Configuration
+        ################################################################################
+        include_diagnostics: ${{ fromJSON(inputs.include_diagnostics_enable) }}
+
+        ################################################################################
+        # Secrets
+        ################################################################################
+        github_token: ${{ inputs.github_token }}
+        blackducksca_token: ${{ inputs.blackduck_token }}

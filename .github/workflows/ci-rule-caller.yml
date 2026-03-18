@@ -1,0 +1,65 @@
+# ============================================================================
+# CI/CD Workflow for Drools Rule Projects
+# ============================================================================
+# This workflow invokes the reusable Maven rule workflow for testing,
+# scanning, and publishing Drools rule projects.
+#
+# CUSTOMIZATION:
+# 1. Update 'working_directory' to your rule path
+#    Example: rules/Example -> rules/YourRuleName
+# 2. Update 'rule_name' to match your rule name
+#    Example: Example -> YourRuleName
+# 3. Adjust Java version if needed (default: 17)
+# 4. Update job name to reflect your rule
+# ============================================================================
+
+name: CI Test & Publish Rule
+
+on:
+  pull_request:
+    paths:
+      - 'rules/**'  # Triggers on any rule changes
+      - '.github/workflows/ci-rule-caller.yml'
+
+  workflow_dispatch:
+    inputs:
+      publish_artifact:
+        description: Enable artifact publishing to Artifactory
+        type: boolean
+        required: false
+        default: false
+      run_tests:
+        description: Run tests and scans in the reusable workflow
+        type: boolean
+        required: false
+        default: true
+      version:
+        description: Version for drl zip artifact
+        type: string
+        required: true
+
+jobs:
+  test-and-scan:
+    name: Test & Scan - Example Rule  # TODO: Change 'Example Rule' to your rule name
+    uses: ./.github/workflows/ci-maven-rule-reusable-workflow.yml
+    with:
+      # ========================================================================
+      # Project Configuration
+      # ========================================================================
+      working_directory: rules/Example  # TODO: Change to your rule directory
+      java_version: "17"
+      rule_name: Example  # TODO: Change to your rule name (used for artifact naming)
+      publish_artifact: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_artifact || false }}
+      run_tests: ${{ inputs.run_tests || true }}
+      version: ${{ inputs.version || format('0.0.0-dev-{0}', github.run_number) }}
+      artifactory_url: ${{ vars.ARTIFACTORY_URL }}
+    # ==========================================================================
+    # Secrets (Do not modify - these are configured at repository level)
+    # ==========================================================================
+    secrets:
+      SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      BLACKDUCK_TOKEN: ${{ secrets.BLACKDUCK_TOKEN }}
+      ARTIFACTORY_USERNAME: ${{ secrets.ARTIFACTORY_USERNAME }}
+      ARTIFACTORY_PASSWORD: ${{ secrets.ARTIFACTORY_PASSWORD }}
+      ARTIFACTORY_TOKEN: ${{ secrets.ARTIFACTORY_TOKEN }}

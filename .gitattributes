@@ -1,0 +1,8 @@
+# Normalize line endings to LF for cross-platform consistency
+# This ensures identical SHA256 hashes on Windows, Mac, and Linux
+* text=auto eol=lf
+*.drl text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
